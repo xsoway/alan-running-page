@@ -167,7 +167,7 @@ jobs:
         env:
           KEEP_MOBILE: ${{ secrets.KEEP_MOBILE }}
           KEEP_PASSWORD: ${{ secrets.KEEP_PASSWORD }}
-        run: python run_page/keep_sync.py -- "$KEEP_MOBILE" "$KEEP_PASSWORD"
+        run: python run_page/keep_sync.py --sync-types running -- "$KEEP_MOBILE" "$KEEP_PASSWORD"
 
       - name: Run sync Coros script
         if: env.RUN_TYPE == 'coros'
