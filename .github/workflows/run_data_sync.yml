@@ -55,8 +55,28 @@ env:
   BIRTHDAY_MONTH: '' # If you want to generate the month of life, set it to your birthday month, format is YYYY-MM
 
 jobs:
-  sync:
+  check_config:
     if: github.ref == 'refs/heads/main' && (inputs.hae_drive_preview || (vars.RUN_TYPE != '' && vars.RUN_TYPE != 'pass'))
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - id: check
+        env:
+          HAS_KEEP_LOGIN: ${{ secrets.KEEP_MOBILE != '' && secrets.KEEP_PASSWORD != '' }}
+          PREVIEW: ${{ inputs.hae_drive_preview }}
+        run: |
+          if [[ "$RUN_TYPE" == keep && "$PREVIEW" != true && "$HAS_KEEP_LOGIN" != true ]]; then
+            echo "::notice::Set KEEP_MOBILE and KEEP_PASSWORD in Actions secrets to enable Keep sync."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  sync:
+    needs: check_config
+    if: needs.check_config.outputs.ready == 'true'
     permissions:
       contents: write
     name: Sync
@@ -144,8 +164,10 @@ jobs:
 
       - name: Run sync Keep script
         if: env.RUN_TYPE == 'keep'
-        run: |
-          python run_page/keep_sync.py ${{ secrets.KEEP_MOBILE }} ${{ secrets.KEEP_PASSWORD }} --with-gpx
+        env:
+          KEEP_MOBILE: ${{ secrets.KEEP_MOBILE }}
+          KEEP_PASSWORD: ${{ secrets.KEEP_PASSWORD }}
+        run: python run_page/keep_sync.py -- "$KEEP_MOBILE" "$KEEP_PASSWORD"
 
       - name: Run sync Coros script
         if: env.RUN_TYPE == 'coros'

@@ -8,6 +8,8 @@
 
 ## 启用运动同步
 
+当前仓库使用 Keep（`RUN_TYPE=keep`），默认同步跑步。在 [Actions Secrets](https://github.com/xsoway/alan-running-page/settings/secrets/actions) 分别新增 `KEEP_MOBILE`（手机号）和 `KEEP_PASSWORD`（登录密码）。缺少任一项会跳过同步。配置后可以直接执行第 3 步。
+
 **这是公开仓库。** 启用后，活动 JSON、统计图和运动数据库会进入公开 Git 历史，可能包含精确路线和时间。先确认可公开范围。不要提交密码、令牌或私密轨迹。
 
 1. 按上游中文文档选定平台，在 [Actions Secrets](https://github.com/xsoway/alan-running-page/settings/secrets/actions) 配置对应凭据。
