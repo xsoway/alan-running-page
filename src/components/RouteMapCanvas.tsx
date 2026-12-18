@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import mapboxgl from 'mapbox-gl';
-import 'mapbox-gl/dist/mapbox-gl.css';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  amapKey,
+  amapMap,
+  cartoMap,
+  type Route,
+  type Point,
+} from './routeMaps';
 import * as polyline from '@mapbox/polyline';
 import type { Activity } from '../types';
 import { hasRoute, routeForActivity } from '../core/routeFallback';
-import { MAPBOX_TOKEN } from '../config';
 import { useLocale } from '../hooks/useLocale';
 import './RouteMap.css';
 
@@ -16,14 +20,47 @@ export interface RouteMapProps {
   onClearSelection?: () => void;
 }
 
-const routeCache = new WeakMap<
-  Activity,
-  {
-    type: 'Feature';
-    properties: { type: string };
-    geometry: { type: 'LineString'; coordinates: number[][] };
-  }[]
->();
+const routeCache = new WeakMap<Activity, Route[]>();
+type Provider = 'amap' | 'carto' | 'offline';
+
+function RoutePreview({ routes }: { routes: Route[] }) {
+  const drawing = useMemo(() => {
+    let west = Infinity,
+      east = -Infinity,
+      north = -Infinity,
+      south = Infinity;
+    for (const route of routes)
+      for (const [x, y] of route.points) {
+        west = Math.min(x, west);
+        east = Math.max(x, east);
+        north = Math.max(y, north);
+        south = Math.min(y, south);
+      }
+    const scale = Math.cos(((north + south) * Math.PI) / 360);
+    const width = Math.max((east - west) * scale, 0.0001),
+      height = Math.max(north - south, 0.0001);
+    return (
+      <svg
+        className="h-full w-full p-5"
+        viewBox={`0 0 ${width} ${height}`}
+        fill="none"
+      >
+        {routes.map(({ id, points, color }) => (
+          <polyline
+            key={id}
+            points={points
+              .map(([x, y]) => `${(x - west) * scale},${north - y}`)
+              .join(' ')}
+            stroke={color}
+            strokeWidth="2"
+            vectorEffect="non-scaling-stroke"
+          />
+        ))}
+      </svg>
+    );
+  }, [routes]);
+  return drawing;
+}
 
 export function RouteMapCanvas({
   activities,
@@ -36,20 +73,13 @@ export function RouteMapCanvas({
   const zh = locale === 'zh';
   const panelRef = useRef<HTMLElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const mapRef = useRef<mapboxgl.Map | null>(null);
-  const styleReadyRef = useRef(false);
-  const cameraRef = useRef<mapboxgl.CameraOptions | null>(null);
-  const fittedRef = useRef<unknown>(null);
-  const [provider, setProvider] = useState(MAPBOX_TOKEN ? 'mapbox' : 'carto');
-  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>(
-    'loading'
+  const mapRef = useRef<{ fit: () => void } | null>(null);
+  const [provider, setProvider] = useState<Provider>(
+    amapKey ? 'amap' : 'carto'
   );
-  const [retry, setRetry] = useState(0);
-  const style =
-    provider === 'mapbox'
-      ? `mapbox://styles/mapbox/${dark === false ? 'light' : 'dark'}-v11`
-      : `https://basemaps.cartocdn.com/gl/${dark === false ? 'positron' : 'dark-matter'}-gl-style/style.json`;
-
+  const [ready, setReady] = useState(false);
+  const [fallback, setFallback] = useState(false);
+  const selected = !!selectedActivity;
   const displayActivity = useMemo(
     () =>
       selectedActivity
@@ -73,7 +103,7 @@ export function RouteMapCanvas({
       try {
         const coordinates = polyline
           .decode(activity.summary_polyline)
-          .map(([lat, lng]) => [lng, lat])
+          .map(([lat, lng]): Point => [lng, lat])
           .filter(
             ([lng, lat]) =>
               Number.isFinite(lng) &&
@@ -84,9 +114,14 @@ export function RouteMapCanvas({
         if (coordinates.length < 2) return [];
         const features = [
           {
-            type: 'Feature' as const,
-            properties: { type: activity.type },
-            geometry: { type: 'LineString' as const, coordinates },
+            id: activity.run_id,
+            points: coordinates,
+            color:
+              activity.type === 'Run'
+                ? '#f97316'
+                : activity.type === 'Ride'
+                  ? '#3b82f6'
+                  : '#4dd2ff',
           },
         ];
         routeCache.set(activity, features);
@@ -97,180 +132,46 @@ export function RouteMapCanvas({
     });
   }, [activities, selectedActivity, displayActivity]);
 
-  const routeBounds = useMemo(() => {
-    const bounds = new mapboxgl.LngLatBounds();
-    for (const route of routes) {
-      for (const coord of route.geometry.coordinates)
-        bounds.extend(coord as [number, number]);
-    }
-    return bounds;
-  }, [routes]);
-
-  const fitRoutes = useCallback(() => {
-    const map = mapRef.current;
-    if (!map || routeBounds.isEmpty()) return;
-    map.fitBounds(routeBounds, {
-      padding: { top: 35, bottom: 35, left: 35, right: 65 },
-      maxZoom: selectedActivity ? 16 : 13,
-      duration: window.matchMedia('(prefers-reduced-motion: reduce)').matches
-        ? 0
-        : 500,
-    });
-  }, [routeBounds, selectedActivity]);
-
-  const drawRoutes = useCallback(() => {
-    const map = mapRef.current;
-    if (!map || !styleReadyRef.current) return;
-    const data = { type: 'FeatureCollection' as const, features: routes };
-    const source = map.getSource('routes') as
-      mapboxgl.GeoJSONSource | undefined;
-    if (source) source.setData(data);
-    else {
-      map.addSource('routes', { type: 'geojson', data });
-      map.addLayer({
-        id: 'routes',
-        type: 'line',
-        source: 'routes',
-        layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: {
-          'line-color': [
-            'match',
-            ['get', 'type'],
-            'Run',
-            '#f97316',
-            'Ride',
-            '#3b82f6',
-            '#4dd2ff',
-          ],
-        },
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || provider === 'offline') return;
+    let active = true;
+    const fail = () => {
+      if (!active) return;
+      active = false;
+      setFallback(true);
+      setReady(false);
+      setProvider(provider === 'amap' ? 'carto' : 'offline');
+    };
+    const timer = window.setTimeout(fail, 15000);
+    const loaded = () => {
+      if (!active) return;
+      clearTimeout(timer);
+      setReady(true);
+    };
+    let instance: ReturnType<typeof cartoMap> | undefined;
+    try {
+      const create = provider === 'amap' ? amapMap : cartoMap;
+      instance = create({
+        container,
+        routes,
+        dark: dark !== false,
+        selected,
+        ready: loaded,
+        fail,
       });
+      mapRef.current = instance;
+    } catch {
+      queueMicrotask(fail);
     }
-    map.setPaintProperty('routes', 'line-width', selectedActivity ? 3.5 : 2);
-    map.setPaintProperty('routes', 'line-opacity', selectedActivity ? 1 : 0.7);
-    if (fittedRef.current !== routes) {
-      fittedRef.current = routes;
-      fitRoutes();
-    }
-  }, [routes, selectedActivity, fitRoutes]);
-
-  useEffect(() => {
-    if (!containerRef.current || !panelRef.current) return;
-    const map = new mapboxgl.Map({
-      container: containerRef.current,
-      accessToken: MAPBOX_TOKEN,
-      language: zh ? 'zh-Hans' : 'en',
-      style: { version: 8, sources: {}, layers: [] },
-      center: [121.4, 31.2],
-      zoom: 10,
-      ...cameraRef.current,
-      locale: zh
-        ? {
-            'Map.Title': '跑步路线地图',
-            'NavigationControl.ZoomIn': '放大',
-            'NavigationControl.ZoomOut': '缩小',
-            'NavigationControl.ResetBearing': '恢复朝北',
-            'FullscreenControl.Enter': '全屏查看',
-            'FullscreenControl.Exit': '退出全屏',
-            'AttributionControl.ToggleAttribution': '地图来源',
-          }
-        : {},
-    });
-    mapRef.current = map;
-    map.addControl(new mapboxgl.NavigationControl(), 'top-right');
-    map.addControl(
-      new mapboxgl.FullscreenControl({ container: panelRef.current }),
-      'top-right'
-    );
-    map.addControl(
-      new mapboxgl.ScaleControl({ unit: 'metric', maxWidth: 90 }),
-      'bottom-left'
-    );
-    const observer = new ResizeObserver(() => map.resize());
-    observer.observe(containerRef.current);
     return () => {
-      cameraRef.current = {
-        center: map.getCenter(),
-        zoom: map.getZoom(),
-        bearing: map.getBearing(),
-        pitch: map.getPitch(),
-      };
-      observer.disconnect();
-      map.remove();
+      active = false;
+      clearTimeout(timer);
+      instance?.destroy();
       mapRef.current = null;
+      container.replaceChildren();
     };
-  }, [zh]);
-
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-    let failed = false;
-    const onError = (event: mapboxgl.ErrorEvent) => {
-      const code = (event.error as Error & { status?: number }).status;
-      if (provider === 'mapbox' && (code === 401 || code === 403)) {
-        setProvider('carto');
-      } else {
-        failed = true;
-        setStatus('error');
-      }
-    };
-    const onIdle = () => {
-      if (!failed) setStatus('ready');
-    };
-    const onLoading = () => setStatus('loading');
-    map.on('error', onError);
-    map.on('idle', onIdle);
-    map.once('styledataloading', onLoading);
-    styleReadyRef.current = false;
-    map.setStyle(style, {
-      diff: false,
-      localFontFamily: undefined,
-      localIdeographFontFamily: 'sans-serif',
-    });
-    const timer = window.setTimeout(() => {
-      if (!map.isStyleLoaded()) setStatus('error');
-    }, 15000);
-    return () => {
-      window.clearTimeout(timer);
-      map.off('error', onError);
-      map.off('idle', onIdle);
-      map.off('styledataloading', onLoading);
-    };
-  }, [style, provider, retry, zh]);
-
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-    const onStyleLoad = () => {
-      styleReadyRef.current = true;
-      drawRoutes();
-    };
-    map.on('style.load', onStyleLoad);
-    drawRoutes();
-    return () => {
-      map.off('style.load', onStyleLoad);
-    };
-  }, [drawRoutes, style, retry, zh]);
-
-  useEffect(() => {
-    let wasFullscreen = document.fullscreenElement === panelRef.current;
-    let frame = 0;
-    const onFullscreen = () => {
-      const isFullscreen = document.fullscreenElement === panelRef.current;
-      if (isFullscreen || wasFullscreen) {
-        cancelAnimationFrame(frame);
-        frame = requestAnimationFrame(() => {
-          mapRef.current?.resize();
-          fitRoutes();
-        });
-      }
-      wasFullscreen = isFullscreen;
-    };
-    document.addEventListener('fullscreenchange', onFullscreen);
-    return () => {
-      cancelAnimationFrame(frame);
-      document.removeEventListener('fullscreenchange', onFullscreen);
-    };
-  }, [fitRoutes]);
+  }, [provider, routes, dark, selected]);
 
   return (
     <section
@@ -300,8 +201,8 @@ export function RouteMapCanvas({
           )}
           <button
             className="route-map-action"
-            disabled={!routes.length}
-            onClick={fitRoutes}
+            disabled={!routes.length || provider === 'offline'}
+            onClick={() => mapRef.current?.fit()}
             title={zh ? '将所有当前轨迹完整放入视野' : 'Fit all current routes'}
           >
             {zh ? '定位轨迹' : 'Fit routes'}
@@ -319,7 +220,11 @@ export function RouteMapCanvas({
         </p>
       )}
       <div className="route-map-body">
-        <div ref={containerRef} className="h-full w-full" />
+        {provider === 'offline' ? (
+          routes.length > 0 && <RoutePreview routes={routes} />
+        ) : (
+          <div ref={containerRef} className="h-full w-full" />
+        )}
         {!routes.length && (
           <div className="route-map-empty" role="status">
             {zh
@@ -332,39 +237,49 @@ export function RouteMapCanvas({
       </div>
       <div className="route-map-footer">
         <span role="status" aria-live="polite">
-          {status === 'error'
+          {fallback && (zh ? '底图不可用，已切换 · ' : 'Fallback · ')}
+          {provider === 'offline'
             ? zh
-              ? '底图加载失败，请重试'
-              : 'Basemap failed to load'
-            : status === 'loading'
+              ? '仅轨迹'
+              : 'Routes only'
+            : !ready
               ? zh
                 ? '正在加载地图…'
                 : 'Loading map…'
               : provider === 'carto'
-                ? zh
-                  ? '备用底图 · CARTO'
-                  : 'Alternative basemap · CARTO'
+                ? 'CARTO'
                 : zh
-                  ? '底图 · Mapbox'
-                  : 'Basemap · Mapbox'}
+                  ? '高德地图'
+                  : 'AMap'}
         </span>
-        {(status === 'error' || (provider === 'carto' && !!MAPBOX_TOKEN)) && (
+        {document.fullscreenEnabled && (
           <button
-            className="route-map-action"
+            className="route-map-action ml-auto"
             onClick={() => {
-              setProvider(MAPBOX_TOKEN ? 'mapbox' : 'carto');
-              setRetry((value) => value + 1);
+              if (document.fullscreenElement) void document.exitFullscreen();
+              else void panelRef.current?.requestFullscreen();
             }}
           >
-            {provider === 'carto' && MAPBOX_TOKEN
-              ? zh
-                ? '重试 Mapbox'
-                : 'Retry Mapbox'
-              : zh
-                ? '重试'
-                : 'Retry'}
+            {zh ? '切换全屏' : 'Fullscreen'}
           </button>
         )}
+        <select
+          className="route-map-action"
+          aria-label={zh ? '地图来源' : 'Map provider'}
+          value={provider}
+          onChange={(event) => {
+            setReady(false);
+            setFallback(false);
+            setProvider(event.target.value as Provider);
+          }}
+        >
+          <option value="amap" disabled={!amapKey}>
+            {zh ? '高德地图' : 'AMap'}
+            {!amapKey && (zh ? '（未配置）' : ' (not configured)')}
+          </option>
+          <option value="carto">CARTO</option>
+          <option value="offline">{zh ? '仅轨迹' : 'Routes only'}</option>
+        </select>
       </div>
     </section>
   );

@@ -295,7 +295,7 @@ export function TracksPage({
         {/* Left: stats + map */}
         <div
           ref={previewRef}
-          className="flex scroll-mt-28 flex-col gap-4 lg:sticky lg:top-24"
+          className="flex scroll-mt-28 flex-col gap-4 lg:sticky lg:top-24 lg:max-h-[calc(100dvh-7rem)] lg:overflow-y-auto"
         >
           {/* Stats card */}
           <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-card)] p-4">

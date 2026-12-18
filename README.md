@@ -15,3 +15,12 @@
 1. 按上游中文文档选定平台，在 [Actions Secrets](https://github.com/xsoway/alan-running-page/settings/secrets/actions) 配置对应凭据。
 2. 在 [Actions Variables](https://github.com/xsoway/alan-running-page/settings/variables/actions) 添加 `RUN_TYPE`，值按平台填写，例如 `strava`、`garmin_cn` 或 `keep`。
 3. 从 Actions 手动运行 Run Data Sync，检查活动和部署结果。之后每天 UTC 00:00（北京时间 08:00）计划同步。删除变量或设为 `pass` 可暂停。
+
+## 路线地图
+
+首页和轨迹墙共用地图。高德 JS API 2.0 优先，未配置或加载失败时切换到 MapLibre GL JS + CARTO。底图无法访问或浏览器不支持 WebGL 时，仍可查看仅轨迹视图。地图下方可手动切换和重试。
+
+- 在 Actions Secrets 设置 `AMAP_KEY`（Web 端 JS API Key）。更新后重新运行 Publish GitHub Pages。浏览器可以读取此 Key，请在高德控制台限制域名为 `xsoway.github.io`。
+- 需要安全代理时，在 Actions Variables 设置 `AMAP_SERVICE_HOST` 为代理的 HTTPS 地址（含 /_AMapService）。安全密钥仅放在代理服务器。请勿把安全密钥写入仓库或 Vite 变量。
+- 本地预览可用根目录已忽略的 `.env` 配置 `VITE_AMAP_KEY` 和可选的 `VITE_AMAP_SERVICE_HOST`。不配置时使用 CARTO。
+- Keep 导入时已转为 WGS-84，只有高德显示时转换成 GCJ-02。切换地图不会改写活动记录。经典主题继续使用原地图组件。
